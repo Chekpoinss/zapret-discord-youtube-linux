@@ -22,7 +22,7 @@ if ! curl --silent --show-error --location --head --connect-timeout 8 --max-time
     echo 'If your proxy is stale, try: env -u HTTPS_PROXY -u HTTP_PROXY -u ALL_PROXY -u https_proxy -u http_proxy -u all_proxy ./publish.sh' >&2
     exit 1
 fi
-if ! gh auth status >/dev/null 2>&1; then
+if ! gh auth token --hostname github.com >/dev/null 2>&1; then
     if ! gh auth login --hostname github.com --git-protocol https --web; then
         echo 'GitHub login did not finish. No repository was created by this attempt.' >&2
         echo 'Check access to github.com/login/device (not only api.github.com), then run ./publish.sh again.' >&2
