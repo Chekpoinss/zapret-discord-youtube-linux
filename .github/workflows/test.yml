@@ -1,0 +1,34 @@
+name: Linux checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential zlib1g-dev libnetfilter-queue-dev libnfnetlink-dev libmnl-dev libcap-dev
+      - name: Build native engine
+        run: make -C upstream
+      - name: Test adapter and installer
+        env:
+          ZAPRET_NFQWS: ${{ github.workspace }}/upstream/binaries/my/nfqws
+        run: python3 -m unittest discover -s tests -v
+      - name: Check shell syntax
+        run: bash -n install.sh service.sh publish.sh
+  fedora:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install tools
+        run: dnf install -y git python3 gcc make zlib-devel libnetfilter_queue-devel libnfnetlink-devel libmnl-devel libcap-devel
+      - uses: actions/checkout@v4
+      - name: Build and test
+        env:
+          ZAPRET_NFQWS: ${{ github.workspace }}/upstream/binaries/my/nfqws
+        run: |
+          make -C upstream
+          python3 -m unittest discover -s tests -v

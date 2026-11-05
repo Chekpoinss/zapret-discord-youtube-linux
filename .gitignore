@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+settings.json
+config.pending
+tests-*.json
+*.backup
+*.tmp
+upstream/binaries/
+upstream/nfq/nfqws
+upstream/tpws/tpws
+upstream/ip2net/ip2net
+upstream/mdig/mdig
+upstream/config
+.DS_Store
