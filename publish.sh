@@ -17,14 +17,15 @@ fi
 # Check connectivity before entering the device authorization flow.
 if ! curl --silent --show-error --location --head --connect-timeout 8 --max-time 12 https://github.com/login/device >/dev/null; then
     echo 'GitHub is unreachable using the current network/proxy settings.' >&2
-    echo 'Enable your Happ/VPN connection for publication, then run ./publish.sh again.' >&2
+    echo 'This does not mean your VPN is off: GitHub may be unreachable even while other sites work.' >&2
+    echo 'Check https://github.com/login/device in your browser and the route to github.com in your VPN.' >&2
     echo 'If your proxy is stale, try: env -u HTTPS_PROXY -u HTTP_PROXY -u ALL_PROXY -u https_proxy -u http_proxy -u all_proxy ./publish.sh' >&2
     exit 1
 fi
 if ! gh auth status >/dev/null 2>&1; then
     if ! gh auth login --hostname github.com --git-protocol https --web; then
         echo 'GitHub login did not finish. No repository was created by this attempt.' >&2
-        echo 'Check Happ/VPN connectivity and run ./publish.sh again.' >&2
+        echo 'Check access to github.com/login/device (not only api.github.com), then run ./publish.sh again.' >&2
         exit 1
     fi
 fi
