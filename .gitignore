@@ -11,4 +11,10 @@ upstream/tpws/tpws
 upstream/ip2net/ip2net
 upstream/mdig/mdig
 upstream/config
+upstream2/binaries/my/
+upstream2/nfq2/nfqws2
+upstream2/ip2net/ip2net
+upstream2/mdig/mdig
+upstream2/config
+upstream2/**/*.o
 .DS_Store

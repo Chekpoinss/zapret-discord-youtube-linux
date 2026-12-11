@@ -1,4 +1,12 @@
 {
-  "upstream": "73ee2aa04e6e94922e7dc07554a1c3a456dc3201",
-  "flowseal": "2401b7a13837139b0265632464ba563dddbf80d8"
+  "flowseal": {
+    "repository": "https://github.com/Flowseal/zapret-discord-youtube",
+    "version": "2.0.0",
+    "commit": "7c8937de28e0cf6534e565f2ee3820450018e7f0"
+  },
+  "engine": {
+    "repository": "https://github.com/bol-van/zapret2",
+    "version": "1.0.8+2026-12-02",
+    "commit": "4d635a68095c1828ce715d5a595ffcb4a1671ad7"
+  }
 }

@@ -10,12 +10,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential zlib1g-dev libnetfilter-queue-dev libnfnetlink-dev libmnl-dev libcap-dev
+        run: sudo apt-get update && sudo apt-get install -y build-essential zlib1g-dev libnetfilter-queue-dev libmnl-dev libcap-dev libsystemd-dev libluajit-5.1-dev
       - name: Build native engine
-        run: make -C upstream
+        run: make -C upstream2 systemd
       - name: Test adapter and installer
         env:
-          ZAPRET_NFQWS: ${{ github.workspace }}/upstream/binaries/my/nfqws
+          ZAPRET_NFQWS: ${{ github.workspace }}/upstream2/binaries/my/nfqws2
         run: python3 -m unittest discover -s tests -v
       - name: Check shell syntax
         run: bash -n install.sh service.sh publish.sh
@@ -24,11 +24,11 @@ jobs:
     container: fedora:latest
     steps:
       - name: Install tools
-        run: dnf install -y git python3 gcc make zlib-devel libnetfilter_queue-devel libnfnetlink-devel libmnl-devel libcap-devel
+        run: dnf install -y git python3 gcc make zlib-ng-compat-devel libnetfilter_queue-devel libmnl-devel libcap-devel systemd-devel luajit-devel
       - uses: actions/checkout@v4
       - name: Build and test
         env:
-          ZAPRET_NFQWS: ${{ github.workspace }}/upstream/binaries/my/nfqws
+          ZAPRET_NFQWS: ${{ github.workspace }}/upstream2/binaries/my/nfqws2
         run: |
-          make -C upstream
+          make -C upstream2 systemd
           python3 -m unittest discover -s tests -v

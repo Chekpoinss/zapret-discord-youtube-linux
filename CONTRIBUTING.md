@@ -1,16 +1,16 @@
 # Разработка
 
-Нужны Python 3.10+, make, C-компилятор и зависимости nfqws из installer.py.
+Нужны Python 3.10+, make, C-компилятор и зависимости zapret2 из installer.py.
 
 ```bash
-make -C upstream
-ZAPRET_NFQWS="$PWD/upstream/binaries/my/nfqws" python3 -m unittest discover -s tests -v
+make -C upstream2 systemd
+ZAPRET_NFQWS="$PWD/upstream2/binaries/my/nfqws2" python3 -m unittest discover -s tests -v
 bash -n install.sh service.sh publish.sh
 ./install.sh --plan
 ```
 
 Тесты не меняют системную службу. Сетевые тесты запускаются отдельно из меню.
-При изменении конвертера проверьте все оригинальные стратегии во всех режимах Game Filter.
+При изменении конвертера проверьте все оригинальные стратегии во всех режимах Game Filter и YouTube WS.
 Снимки сторонних проектов обновляйте отдельным коммитом с новым UPSTREAM.json и сохранением лицензий. Не коммитьте пользовательские списки, результаты тестов или скомпилированные исполняемые файлы.
 
 ## Публикация нового репозитория

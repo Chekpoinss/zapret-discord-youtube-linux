@@ -1,10 +1,11 @@
 # Исходные проекты
 
-Это независимая адаптация, не официальный релиз Flowseal или bol-van.
+Это независимая Linux-адаптация, не официальный выпуск Flowseal или bol-van.
 
-- [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube): исходные BAT-стратегии, списки и шаблоны в `flowseal/`. Сохранена лицензия `flowseal/LICENSE.txt` со всеми уведомлениями.
-- [bol-van/zapret](https://github.com/bol-van/zapret): нативный движок и скрипты в `upstream/`. Лицензия `upstream/docs/LICENSE.txt`; уведомления для встроенных компонентов сохранены в исходниках.
+- [Flowseal/zapret-discord-youtube 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0): стратегии, списки, Lua-модули, шаблоны пакетов и лицензия находятся в `flowseal/`.
+- [bol-van/zapret2](https://github.com/bol-van/zapret2): исходники движка закреплены в `upstream2/`; лицензия и уведомления находятся в `upstream2/docs/LICENSE.txt` и исходных файлах.
+- `upstream/` содержит прежний zapret1 source snapshot. Он оставлен для сопоставления с первоначальной версией Linux-адаптера; установщик v2 его не собирает.
 
-Точные коммиты закреплены в `UPSTREAM.json`. Движок собирается из исходников на машине пользователя. Windows EXE, DLL и драйверы в поставку адаптера не входят.
+Точные версии и commit hashes указаны в `UPSTREAM.json`. Установщик собирает приложенный исходный код zapret2. Windows EXE, DLL и драйверы не входят в поставку Linux-адаптера.
 
-Корневой LICENSE относится к адаптеру. Сторонние компоненты сохраняют собственные лицензии.
+Корневой `LICENSE` относится к адаптеру. Сторонние компоненты сохраняют собственные лицензии.

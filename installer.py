@@ -1,107 +1,221 @@
-"""Noninteractive configuration of the native upstream engine and Flowseal manager."""
-import argparse, ipaddress, json, os, pathlib, re, shutil, subprocess, tempfile
-ROOT=pathlib.Path(__file__).resolve().parent
-ENGINE=pathlib.Path('/opt/zapret')
-APP=pathlib.Path('/opt/flowseal-linux')
+"""Install zapret2 and the Flowseal 2.0.0 Linux manager."""
 
-def run(args): subprocess.run(list(map(str,args)),check=True)
-def privileged(args): run(([] if os.geteuid()==0 else ['sudo'])+list(args))
+import argparse
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = pathlib.Path(__file__).resolve().parent
+ENGINE = pathlib.Path("/opt/zapret2")
+OLD_ENGINE = pathlib.Path("/opt/zapret")
+APP = pathlib.Path("/opt/flowseal-linux")
+
+
+def ignore_build_artifacts(directory, names):
+    parent = pathlib.Path(directory)
+    ignored = {name for name in names if name in {".git", "__pycache__"} or name.endswith(".o")}
+    if parent.name == "binaries" and "my" in names:
+        ignored.add("my")
+    generated = {"nfq2": "nfqws2", "ip2net": "ip2net", "mdig": "mdig"}
+    output = generated.get(parent.name)
+    if output and output in names:
+        path = parent / output
+        if path.is_file() or path.is_symlink():
+            ignored.add(output)
+    return ignored
+
+
+def run(args):
+    subprocess.run(list(map(str, args)), check=True)
+
+
+def privileged(args):
+    command = list(map(str, args))
+    return command if os.geteuid() == 0 else ["sudo", *command]
+
+
 def distro():
-    values={}
-    for line in pathlib.Path('/etc/os-release').read_text().splitlines():
-        if '=' in line:
-            k,v=line.split('=',1); values[k]=v.strip('"')
+    values = {}
+    for line in pathlib.Path("/etc/os-release").read_text().splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key] = value.strip('"')
     return values
 
+
 def dependencies(info):
-    ids={info.get('ID',''),*info.get('ID_LIKE','').split()}
-    if ids & {'fedora','rhel'}:
-        return [['dnf','install','-y','python3','gcc','make','zlib-devel','libnetfilter_queue-devel','libnfnetlink-devel','libmnl-devel','libcap-devel','nftables','curl','iproute','iputils','util-linux','binutils']]
-    if ids & {'debian','ubuntu'}:
-        return [['apt-get','update'],['apt-get','install','-y','python3','build-essential','zlib1g-dev','libnetfilter-queue-dev','libnfnetlink-dev','libmnl-dev','libcap-dev','nftables','curl','iproute2','iputils-ping','util-linux']]
-    if ids & {'arch','manjaro'}:
-        return [['pacman','-S','--needed','--noconfirm','python','gcc','make','zlib','libnetfilter_queue','libnfnetlink','libmnl','libcap','nftables','curl','iproute2','iputils','util-linux']]
-    raise ValueError('Supported package managers: Fedora/dnf, Debian/Ubuntu/apt, Arch/pacman')
+    ids = {info.get("ID", ""), *info.get("ID_LIKE", "").split()}
+    if ids & {"fedora", "rhel"}:
+        return [[
+            "dnf", "install", "-y", "python3", "gcc", "make", "zlib-ng-compat-devel",
+            "libnetfilter_queue-devel", "libnfnetlink-devel", "libmnl-devel", "libcap-devel",
+            "systemd-devel", "luajit-devel", "nftables", "curl", "iproute", "iputils",
+            "util-linux", "binutils", "procps-ng",
+        ]]
+    if ids & {"debian", "ubuntu"}:
+        return [
+            ["apt-get", "update"],
+            [
+                "apt-get", "install", "-y", "python3", "build-essential", "zlib1g-dev",
+                "libnetfilter-queue-dev", "libnfnetlink-dev", "libmnl-dev", "libcap-dev",
+                "libsystemd-dev", "libluajit-5.1-dev", "nftables", "curl", "iproute2",
+                "iputils-ping", "util-linux", "procps",
+            ],
+        ]
+    if ids & {"arch", "manjaro"}:
+        return [[
+            "pacman", "-S", "--needed", "--noconfirm", "python", "gcc", "make", "zlib",
+            "libnetfilter_queue", "libnfnetlink", "libmnl", "libcap", "systemd", "luajit",
+            "nftables", "curl", "iproute2", "iputils", "util-linux", "procps-ng",
+        ]]
+    raise ValueError("Поддерживаются Fedora/dnf, Debian/Ubuntu/apt и Arch/pacman")
+
+
 def valid_interface(value):
-    if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}',value): raise ValueError('Invalid network interface name')
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", value):
+        raise ValueError("Недопустимое имя сетевого интерфейса")
     return value
 
-def detect_interface(routes,physical):
-    candidates=[r for r in routes if r.get('dst')=='default' and r.get('dev') in physical]
-    candidates.sort(key=lambda r:r.get('metric',0))
-    if candidates: return valid_interface(candidates[0]['dev'])
-    if len(physical)==1: return valid_interface(next(iter(physical)))
-    raise ValueError('Cannot choose physical WAN interface. Run ./install.sh --interface NAME (see ip -brief link).')
-def interface():
-    routes=json.loads(subprocess.check_output(['ip','-j','route','show','table','main'],text=True))
-    physical={p.name for p in pathlib.Path('/sys/class/net').iterdir() if (p/'device').exists()}
-    return detect_interface(routes,physical)
 
-def configure(text,wan):
-    values={'FWTYPE':'nftables','NFQWS_ENABLE':'0','MODE_FILTER':'none','FLOWOFFLOAD':'none','IFACE_LAN':'','IFACE_WAN':valid_interface(wan),'IFACE_WAN6':valid_interface(wan),'DISABLE_IPV6':'0','GETLIST':'','TPWS_ENABLE':'0','TPWS_SOCKS_ENABLE':'0'}
-    for k,v in values.items():
-        pattern=r'^'+k+r'=[^\n]*'
-        if re.search(pattern,text,re.M): text=re.sub(pattern,lambda m:k+'='+v,text,flags=re.M)
-        else: text+='\n'+k+'='+v+'\n'
+def detect_interface(routes, physical):
+    candidates = [route for route in routes if route.get("dst") == "default" and route.get("dev") in physical]
+    candidates.sort(key=lambda route: route.get("metric", 0))
+    if candidates:
+        return valid_interface(candidates[0]["dev"])
+    if len(physical) == 1:
+        return valid_interface(next(iter(physical)))
+    raise ValueError("Не удалось выбрать сетевой интерфейс. Укажите --interface NAME явно.")
+
+
+def interface():
+    routes = json.loads(subprocess.check_output(["ip", "-j", "route", "show", "table", "main"], text=True))
+    physical = {path.name for path in pathlib.Path("/sys/class/net").iterdir() if (path / "device").exists()}
+    return detect_interface(routes, physical)
+
+
+def configure(text, wan=None):
+    wan = valid_interface(wan) if wan else ""
+    values = {
+        "FWTYPE": "nftables",
+        "NFQWS2_ENABLE": "0",
+        "MODE_FILTER": "none",
+        "FLOWOFFLOAD": "none",
+        "IFACE_LAN": "",
+        "IFACE_WAN": wan,
+        "IFACE_WAN6": wan,
+        "DISABLE_IPV6": "0",
+        "GETLIST": "",
+        "TPWS_ENABLE": "0",
+        "TPWS_SOCKS_ENABLE": "0",
+    }
+    for key, value in values.items():
+        pattern = r"^" + re.escape(key) + r"=[^\n]*"
+        if re.search(pattern, text, re.M):
+            text = re.sub(pattern, lambda _: f"{key}={value}", text, flags=re.M)
+        else:
+            text = text.rstrip() + f"\n{key}={value}\n"
     return text
+
 
 def install_app():
     with tempfile.TemporaryDirectory() as tmp:
-        stage=pathlib.Path(tmp)/'app'; stage.mkdir()
-        for name in ['service.py','manager.py','service.sh','LICENSE','UPSTREAM.json']:
-            shutil.copy2(ROOT/name,stage/name)
-        shutil.copytree(ROOT/'flowseal',stage/'flowseal')
-        privileged(['mkdir','-p',str(APP)])
-        privileged(['cp','-r',str(stage)+'/.',str(APP)])
-        privileged(['chmod','-R','a+rX',str(APP)])
-        launch=pathlib.Path(tmp)/'zapret-manager'
-        launch.write_text('#!/bin/sh\nexec python3 /opt/flowseal-linux/service.py "$@"\n')
-        privileged(['install','-m','755',str(launch),'/usr/local/bin/zapret-manager'])
+        stage = pathlib.Path(tmp) / "app"
+        stage.mkdir()
+        for name in ["service.py", "manager.py", "service.sh", "LICENSE", "UPSTREAM.json"]:
+            shutil.copy2(ROOT / name, stage / name)
+        shutil.copytree(ROOT / "flowseal", stage / "flowseal")
+        run(privileged(["mkdir", "-p", str(APP)]))
+        run(privileged(["cp", "-r", str(stage) + "/.", str(APP)]))
+        run(privileged(["chmod", "-R", "a+rX", str(APP)]))
+        launch = pathlib.Path(tmp) / "zapret-manager"
+        launch.write_text("#!/bin/sh\nexec python3 /opt/flowseal-linux/service.py \"$@\"\n")
+        run(privileged(["install", "-m", "755", str(launch), "/usr/local/bin/zapret-manager"]))
 
-def install_engine(wan):
+
+def install_engine(wan=None):
     with tempfile.TemporaryDirectory() as tmp:
-        stage=pathlib.Path(tmp)/'zapret'
-        shutil.copytree(ROOT/'upstream',stage,ignore=shutil.ignore_patterns('binaries','config','__pycache__'))
-        run(['make','-C',str(stage)])
-        (stage/'config').write_text(configure((stage/'config.default').read_text(),wan))
-        (stage/'ipset/zapret-hosts-user-exclude.txt').write_text((stage/'ipset/zapret-hosts-user-exclude.txt.default').read_text())
-        privileged(['cp','-r',str(stage),str(ENGINE)])
-        privileged(['chmod','-R','a+rX',str(ENGINE)])
-    privileged(['install','-m','644',str(ENGINE/'init.d/systemd/zapret.service'),'/etc/systemd/system/zapret.service'])
-    privileged(['systemctl','daemon-reload'])
+        stage = pathlib.Path(tmp) / "zapret2"
+        shutil.copytree(
+            ROOT / "upstream2",
+            stage,
+            ignore=ignore_build_artifacts,
+        )
+        run(["make", "-C", str(stage), "systemd"])
+        config = stage / "config"
+        config.write_text(configure((stage / "config.default").read_text(), wan))
+        source_user_exclude = stage / "ipset/zapret-hosts-user-exclude.txt.default"
+        if source_user_exclude.exists():
+            shutil.copy2(source_user_exclude, stage / "ipset/zapret-hosts-user-exclude.txt")
+        run(privileged(["cp", "-r", str(stage), str(ENGINE)]))
+        run(privileged(["chmod", "-R", "a+rX", str(ENGINE)]))
+    unit = ENGINE / "init.d/systemd/zapret2.service"
+    run(privileged(["install", "-m", "644", str(unit), "/etc/systemd/system/zapret2.service"]))
+    run(privileged(["systemctl", "daemon-reload"]))
+
 
 def main():
-    parser=argparse.ArgumentParser(description='Install Flowseal Linux with automatic nftables/systemd configuration')
-    parser.add_argument('--interface',help='Physical WAN interface; normally detected automatically')
-    parser.add_argument('--skip-deps',action='store_true',help='Use already installed build dependencies')
-    parser.add_argument('--plan',action='store_true',help='Print installation plan without changing the system')
-    args=parser.parse_args()
-    info=distro(); cmds=dependencies(info)
-    exists=(ENGINE/'config').exists()
-    print('Flowseal Linux installer\nDistribution:',info.get('PRETTY_NAME',info['ID']))
+    parser = argparse.ArgumentParser(description="Установить Flowseal 2.0.0 для Linux с движком zapret2")
+    parser.add_argument("--interface", help="Сетевой интерфейс; по умолчанию обрабатываются все интерфейсы")
+    parser.add_argument("--skip-deps", action="store_true", help="Не устанавливать пакеты сборки")
+    parser.add_argument("--plan", action="store_true", help="Показать план установки без изменений системы")
+    args = parser.parse_args()
+
+    info = distro()
+    commands = dependencies(info)
+    exists = (ENGINE / "config").is_file()
+    print("Flowseal Linux 2.0.0\nДистрибутив:", info.get("PRETTY_NAME", info.get("ID", "unknown")))
     if args.plan:
-        print('Dependencies:',json.dumps(cmds)); print('Engine:','keep current /opt/zapret configuration' if exists else 'build pinned sources; configure physical WAN + nftables + IPv6')
-        print('Manager: /opt/flowseal-linux; command: zapret-manager'); return
-    if os.geteuid()==0: raise ValueError('Run ./install.sh as your normal user, without sudo; it will request sudo when needed.')
-    if not shutil.which('systemctl'): raise ValueError('This installer requires systemd')
+        print("Пакеты:", json.dumps(commands, ensure_ascii=False))
+        print("Движок:", "сохранить текущую установку /opt/zapret2" if exists else "собрать zapret2 из закреплённых исходников")
+        print("Служба: zapret2.service; команда: zapret-manager")
+        if OLD_ENGINE.exists():
+            print("Старая установка /opt/zapret сохранится для отката и будет отключена после успешного запуска zapret2.")
+        return
+
+    if os.geteuid() == 0:
+        raise ValueError("Запустите ./install.sh обычным пользователем, без sudo; установщик запросит права для системных операций.")
+    if not shutil.which("systemctl"):
+        raise ValueError("Для установки требуется systemd")
     if not args.skip_deps:
-        for cmd in cmds: privileged(cmd)
-    wan=valid_interface(args.interface) if args.interface else (None if exists else interface())
-    if wan and not (pathlib.Path('/sys/class/net')/wan).exists(): raise ValueError('Network interface does not exist: '+wan)
+        for command in commands:
+            run(privileged(command))
+
+    wan = valid_interface(args.interface) if args.interface else None
+    if wan and not (pathlib.Path("/sys/class/net") / wan).exists():
+        raise ValueError("Сетевой интерфейс не найден: " + wan)
     if exists:
-        if not (ENGINE/'nfq/nfqws').exists(): raise ValueError('Incomplete /opt/zapret found. Restore or move it before installing.')
-        print('Keeping existing engine, strategy and service settings.')
+        if not (ENGINE / "nfq2/nfqws2").exists():
+            raise ValueError("Найдена неполная установка /opt/zapret2. Восстановите её перед повторным запуском.")
+        print("Существующий движок zapret2 и его конфигурация сохраняются.")
     else:
-        if ENGINE.exists(): raise ValueError('/opt/zapret already exists without config; move it aside before retrying.')
-        print('Physical WAN:',wan); install_engine(wan)
+        if ENGINE.exists():
+            raise ValueError("/opt/zapret2 уже существует без config; переместите её в сторону перед повторным запуском.")
+        install_engine(wan)
+
     install_app()
     if not exists:
+        sys.path.insert(0, str(ROOT))
         import service
+
         service.ensure_workspace()
-        # Use newly installed engine, not a build-tree binary.
-        service.apply(service.SRC/'general.bat',enable=True)
-    print('\nReady. Open the original-style menu with: zapret-manager\nDefault strategy: general (change using 1. Install Service).')
-if __name__=='__main__':
-    try: main()
-    except (ValueError,OSError,subprocess.CalledProcessError) as e:
-        raise SystemExit('Installation failed: '+str(e))
+        state = service.settings()
+        strategy = service.SRC / state["strategy"]
+        if not strategy.is_file():
+            strategy = service.SRC / "general.bat"
+        print("Стратегия:", strategy.name)
+        service.apply(strategy, enable=True)
+
+    print("\nГотово. Откройте меню командой: zapret-manager")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit("Ошибка установки: " + str(error))
