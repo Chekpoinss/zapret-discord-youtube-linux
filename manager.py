@@ -111,6 +111,7 @@ def ipstatus():
 
 def menu():
     state = core.settings()
+    roblox_dns = core.roblox_dns_status()
     mode = state["mode"]
     game = "disabled" if mode == "disabled" else "enabled (" + {
         "all": "TCP and UDP",
@@ -146,6 +147,9 @@ def menu():
   :: TOOLS
      12. Run Diagnostics
      13. Run Tests
+
+  :: NETWORK
+     14. Roblox Image DNS (all apps) [{roblox_dns}]
 
   ----------------------------------------
      0. Exit
@@ -1247,13 +1251,14 @@ def main():
         "11": updates,
         "12": diagnostics,
         "13": tests,
+        "14": core.toggle_roblox_dns,
         "r": rollback,
     }
     while True:
         try:
             clear()
             menu()
-            choice = input("   Select option (0-13): ").strip()
+            choice = input("   Select option (0-14): ").strip()
             if choice == "0":
                 return 0
             if choice == "4":

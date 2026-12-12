@@ -23,6 +23,7 @@ DATA = pathlib.Path(
     )
 )
 STATE = DATA / "settings.json"
+ROBLOX_DNS_STATE = DATA / "roblox-dns.json"
 ENGINE = pathlib.Path(os.environ.get("ZAPRET_ENGINE_DIR", "/opt/zapret2"))
 NF = os.environ.get("ZAPRET_NFQWS", str(ENGINE / "nfq2/nfqws2"))
 CONFIG = pathlib.Path(os.environ.get("ZAPRET_CONFIG", str(ENGINE / "config")))
@@ -34,6 +35,20 @@ TCP_TIMESTAMPS_DROPIN = pathlib.Path("/etc/sysctl.d/99-zapret-flowseal.conf")
 TCP_TIMESTAMPS_KEY = "net.ipv4.tcp_timestamps"
 
 YOUTUBE_WS_MODES = ("disabled", "ws-fake", "ws-disorder", "ws-disorder2")
+ROBLOX_DNS_PROPERTIES = (
+    "ipv4.dns",
+    "ipv4.ignore-auto-dns",
+    "ipv6.dns",
+    "ipv6.ignore-auto-dns",
+    "connection.dns-over-tls",
+)
+ROBLOX_DNS_SETTINGS = {
+    "ipv4.dns": "9.9.9.9#dns.quad9.net,149.112.112.112#dns.quad9.net",
+    "ipv4.ignore-auto-dns": "yes",
+    "ipv6.dns": "",
+    "ipv6.ignore-auto-dns": "yes",
+    "connection.dns-over-tls": "yes",
+}
 
 
 def run(args):
@@ -251,6 +266,226 @@ def save(data):
     tmp.write_text(json.dumps(data, indent=2))
     tmp.replace(STATE)
     sync_option_files(data)
+
+
+def _nmcli(args):
+    if not shutil.which("nmcli"):
+        raise ValueError("Roblox DNS switch requires NetworkManager (nmcli)")
+    try:
+        result = subprocess.run(
+            ["nmcli", *map(str, args)],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("NetworkManager did not respond in time") from error
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "NetworkManager rejected the DNS change")
+    return result.stdout
+
+
+def _require_dns_over_tls():
+    resolved = pathlib.Path("/etc/resolv.conf").resolve()
+    if not shutil.which("resolvectl") or "/systemd/resolve/" not in str(resolved):
+        raise ValueError("Roblox DNS switch requires systemd-resolved with DNS-over-TLS support")
+    result = subprocess.run(
+        ["resolvectl", "status"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if result.returncode:
+        raise ValueError("systemd-resolved is not available")
+
+
+def _active_network_profile():
+    try:
+        routes = json.loads(
+            subprocess.check_output(["ip", "-json", "route", "show", "default"], text=True, timeout=10)
+        )
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+        raise ValueError("Could not identify the active network connection") from error
+
+    active = {}
+    for line in _nmcli(["-t", "-f", "UUID,TYPE,DEVICE", "connection", "show", "--active"]).splitlines():
+        parts = line.split(":", 2)
+        if len(parts) == 3 and parts[2]:
+            active[parts[2]] = {"uuid": parts[0], "type": parts[1], "device": parts[2]}
+
+    physical_types = {"802-3-ethernet", "802-11-wireless"}
+    route_devices = []
+    for route in sorted(routes, key=lambda item: item.get("metric", 0)):
+        device = route.get("dev")
+        if device and device not in route_devices:
+            route_devices.append(device)
+    for device in route_devices:
+        profile = active.get(device)
+        if profile and profile["type"] in physical_types:
+            return profile
+    for profile in active.values():
+        if profile["type"] in physical_types:
+            return profile
+    raise ValueError("No active Ethernet or Wi-Fi NetworkManager connection was found")
+
+
+def _nm_profile_settings(profile_uuid):
+    values = {}
+    for key in ROBLOX_DNS_PROPERTIES:
+        value = _nmcli(["-g", key, "connection", "show", profile_uuid]).strip()
+        values[key] = "" if value == "--" else value
+    return values
+
+
+def _canonical_nm_value(key, value):
+    value = str(value or "").strip()
+    if key in ("ipv4.dns", "ipv6.dns"):
+        return ",".join(part.strip().lower() for part in re.split(r"[,;\s]+", value) if part.strip() and part.strip() != "--")
+    if key == "connection.dns-over-tls":
+        return {"2": "yes", "1": "opportunistic", "0": "no", "-1": "default", "": "default"}.get(value.lower(), value.lower())
+    return value.lower()
+
+
+def _nm_settings_match(actual, expected):
+    return all(
+        _canonical_nm_value(key, actual.get(key, "")) == _canonical_nm_value(key, value)
+        for key, value in expected.items()
+    )
+
+
+def _roblox_dns_profiles():
+    if not ROBLOX_DNS_STATE.exists():
+        return {}
+    try:
+        data = json.loads(ROBLOX_DNS_STATE.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("Roblox DNS backup file is unreadable") from error
+    profiles = data.get("profiles", {}) if isinstance(data, dict) else {}
+    if not isinstance(profiles, dict):
+        raise ValueError("Roblox DNS backup file has an invalid format")
+    return profiles
+
+
+def _save_roblox_dns_profiles(profiles):
+    DATA.mkdir(parents=True, exist_ok=True)
+    if not profiles:
+        ROBLOX_DNS_STATE.unlink(missing_ok=True)
+        return
+    temp = ROBLOX_DNS_STATE.with_suffix(".tmp")
+    temp.write_text(json.dumps({"schema": 1, "profiles": profiles}, indent=2) + "\n")
+    os.chmod(temp, 0o600)
+    temp.replace(ROBLOX_DNS_STATE)
+
+
+def _nm_set_profile_settings(profile_uuid, values):
+    args = ["connection", "modify", profile_uuid]
+    for key in ROBLOX_DNS_PROPERTIES:
+        value = str(values.get(key, ""))
+        if key in ("ipv4.dns", "ipv6.dns"):
+            value = value.replace(",", " ")
+        if key == "connection.dns-over-tls" and value in ("", "-1", "default"):
+            value = "default"
+        args.extend((key, value))
+    _nmcli(args)
+
+
+def _active_device_for_profile(profile_uuid):
+    for line in _nmcli(["-t", "-f", "UUID,DEVICE", "connection", "show", "--active"]).splitlines():
+        parts = line.split(":", 1)
+        if len(parts) == 2 and parts[0] == profile_uuid and parts[1]:
+            return parts[1]
+    return None
+
+
+def _reapply_network_device(device):
+    if device and shutil.which("nmcli"):
+        _nmcli(["device", "reapply", device])
+    if shutil.which("resolvectl"):
+        subprocess.run(["resolvectl", "flush-caches"], capture_output=True, text=True, timeout=10)
+
+
+def roblox_dns_status():
+    try:
+        current = _active_network_profile()
+        current_settings = _nm_profile_settings(current["uuid"])
+        if _nm_settings_match(current_settings, ROBLOX_DNS_SETTINGS):
+            return "enabled"
+        profiles = _roblox_dns_profiles()
+        for profile_uuid, backup in profiles.items():
+            if profile_uuid == current["uuid"]:
+                continue
+            try:
+                if _nm_settings_match(_nm_profile_settings(profile_uuid), backup.get("applied", {})):
+                    return "enabled on another connection"
+            except ValueError:
+                continue
+        return "disabled"
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return "unavailable"
+
+
+def toggle_roblox_dns():
+    _require_dns_over_tls()
+    current = _active_network_profile()
+    current_uuid = current["uuid"]
+    current_settings = _nm_profile_settings(current_uuid)
+    profiles = _roblox_dns_profiles()
+    current_matches = _nm_settings_match(current_settings, ROBLOX_DNS_SETTINGS)
+
+    managed = []
+    for profile_uuid, backup in profiles.items():
+        try:
+            settings = _nm_profile_settings(profile_uuid)
+        except ValueError:
+            continue
+        applied = backup.get("applied", ROBLOX_DNS_SETTINGS)
+        if _nm_settings_match(settings, applied):
+            managed.append((profile_uuid, backup))
+
+    if current_matches and current_uuid not in profiles:
+        raise ValueError("This connection already uses Quad9, but its original DNS settings were not saved")
+
+    if managed:
+        restored = []
+        skipped = []
+        for profile_uuid, backup in managed:
+            try:
+                _nm_set_profile_settings(profile_uuid, backup["original"])
+                _reapply_network_device(_active_device_for_profile(profile_uuid))
+                restored.append(backup.get("name", profile_uuid))
+                profiles.pop(profile_uuid, None)
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+                skipped.append(backup.get("name", profile_uuid))
+        _save_roblox_dns_profiles(profiles)
+        if skipped:
+            raise ValueError("Could not restore DNS on: " + ", ".join(skipped))
+        print("Restored the previous DNS settings for: " + ", ".join(restored))
+        return
+
+    previous = profiles.get(current_uuid)
+    if previous and not _nm_settings_match(current_settings, previous.get("applied", {})):
+        # Preserve any DNS changes made after the last toggle.
+        previous["original"] = current_settings
+    elif not previous:
+        previous = {"name": _nmcli(["-g", "connection.id", "connection", "show", current_uuid]).strip(), "original": current_settings}
+    previous["applied"] = ROBLOX_DNS_SETTINGS
+    profiles[current_uuid] = previous
+    _save_roblox_dns_profiles(profiles)
+    try:
+        _nm_set_profile_settings(current_uuid, ROBLOX_DNS_SETTINGS)
+        _reapply_network_device(current["device"])
+    except (ValueError, OSError, subprocess.SubprocessError):
+        try:
+            _nm_set_profile_settings(current_uuid, previous["original"])
+            _reapply_network_device(current["device"])
+        except (ValueError, OSError, subprocess.SubprocessError) as rollback_error:
+            raise ValueError(
+                f"DNS change failed and rollback also failed; previous settings remain saved in {ROBLOX_DNS_STATE}"
+            ) from rollback_error
+        profiles.pop(current_uuid, None)
+        _save_roblox_dns_profiles(profiles)
+        raise
+    print("Roblox CDN DNS-over-TLS enabled for " + current.get("device", current_uuid) + ". It affects all apps on this connection.")
 
 
 def _youtube_ws_args(mode):
